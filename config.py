@@ -6,13 +6,12 @@ import os
 class Config:
     # 路径配置
     BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-    IMAGE_DIR = os.path.join(BASE_DIR, "Flicker8k_Dataset")
-    TEXT_DIR = os.path.join(BASE_DIR, "Flickr8k_text")
+    DATA_DIR = os.path.join(BASE_DIR, "flickr8k_result", "data")
+    IMAGE_DIR = os.path.join(DATA_DIR, "images")
+    CAPTIONS_FILE = os.path.join(DATA_DIR, "captions.txt")
     
-    CAPTIONS_FILE = os.path.join(TEXT_DIR, "Flickr8k.token.txt")
-    TRAIN_IMAGES_FILE = os.path.join(TEXT_DIR, "Flickr_8k.trainImages.txt")
-    DEV_IMAGES_FILE = os.path.join(TEXT_DIR, "Flickr_8k.devImages.txt")
-    TEST_IMAGES_FILE = os.path.join(TEXT_DIR, "Flickr_8k.testImages.txt")
+    # 训练/验证划分比例
+    TRAIN_SPLIT = 0.8
     
     # 输出路径
     OUTPUT_DIR = os.path.join(BASE_DIR, "outputs")
@@ -26,8 +25,9 @@ class Config:
     
     # 训练超参数
     BATCH_SIZE = 16  # 根据显存调整，如果显存足够可以设为 32
-    NUM_EPOCHS = 15
-    LEARNING_RATE = 5e-4
+    NUM_EPOCHS = 20
+    LEARNING_RATE = 5e-5  # GPT-2 微调学习率 (降低以防止过拟合)
+    PROJECTOR_LEARNING_RATE = 5e-4 # 投影层学习率 (新初始化层，可以使用稍大一点的学习率)
     WARMUP_STEPS = 500
     MAX_LENGTH = 32  # 文本最大长度
     
@@ -35,6 +35,9 @@ class Config:
     FREEZE_VIT = True  # 是否冻结 ViT
     UNFREEZE_VIT_EPOCH = 5  # 在第几个 epoch 解冻 ViT
     VIT_LEARNING_RATE = 1e-5  # ViT 解冻后的学习率
+    
+    # GPT-2 微调策略
+    FREEZE_GPT_EPOCHS = 1  # 前 N 个 epoch 冻结 GPT-2 (只训练 Projector)
     
     # 生成配置
     MAX_GENERATION_LENGTH = 20

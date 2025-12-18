@@ -7,68 +7,68 @@ from torch.utils.data import Dataset
 from PIL import Image
 import pandas as pd
 from transformers import ViTImageProcessor, GPT2Tokenizer
+import torchvision.transforms as T
 
 
 class Flickr8kDataset(Dataset):
     """Flickr8k 数据集类"""
     
-    def __init__(self, image_dir, captions_file, image_list_file, 
-                 processor, tokenizer, max_length=32):
+    def __init__(self, image_dir, captions_file, split_ratio=0.8, 
+                 processor=None, tokenizer=None, max_length=32, split='train'):
         """
         Args:
             image_dir: 图像目录路径
-            captions_file: 标注文件路径 (Flickr8k.token.txt)
-            image_list_file: 图像列表文件 (train/dev/test)
+            captions_file: 标注文件路径 (captions.txt)
+            split_ratio: 训练集比例 (默认 0.8)
             processor: ViT 图像预处理器
             tokenizer: GPT-2 分词器
             max_length: 文本最大长度
+            split: 数据集类型 'train', 'val'
         """
         self.image_dir = image_dir
         self.processor = processor
         self.tokenizer = tokenizer
         self.max_length = max_length
+        self.split = split
+        
+        # 定义数据增强
+        if self.split == 'train':
+            self.transform = T.Compose([
+                T.RandomResizedCrop(224, scale=(0.75, 1.0), ratio=(1.0, 1.0)), # 保持方形，随机裁剪
+                T.RandomHorizontalFlip(p=0.5),
+                T.ColorJitter(brightness=0.1, contrast=0.1, saturation=0.1, hue=0.05),
+            ])
+        else:
+            self.transform = None
         
         # 加载数据
-        self.data = self._load_data(captions_file, image_list_file)
+        self.data = self._load_data(captions_file, split_ratio)
         
-    def _load_data(self, captions_file, image_list_file):
-        """加载标注数据"""
-        # 1. 读取该 split 的图像列表
-        with open(image_list_file, 'r') as f:
-            image_list = set([line.strip() for line in f.readlines()])
+    def _load_data(self, captions_file, split_ratio):
+        """加载标注数据 (新的 CSV 格式: image,caption)"""
+        df = pd.read_csv(captions_file)
         
-        # 2. 读取所有标注
-        captions_dict = {}
-        with open(captions_file, 'r', encoding='utf-8') as f:
-            for line in f:
-                line = line.strip()
-                if not line:
-                    continue
-                # 格式: image_name#caption_id\tcaption
-                parts = line.split('\t')
-                if len(parts) != 2:
-                    continue
-                
-                image_caption_id, caption = parts
-                # 提取图像文件名（去掉 #0-4 后缀）
-                image_name = image_caption_id.split('#')[0]
-                
-                # 只保留当前 split 的图像
-                if image_name in image_list:
-                    if image_name not in captions_dict:
-                        captions_dict[image_name] = []
-                    captions_dict[image_name].append(caption)
+        # 获取所有唯一的图像名
+        unique_images = df['image'].unique()
         
-        # 3. 展开为 (image, caption) 对
+        # 划分训练集和验证集
+        num_train = int(len(unique_images) * split_ratio)
+        if self.split == 'train':
+            images = unique_images[:num_train]
+        else:
+            images = unique_images[num_train:]
+            
+        # 过滤数据
+        df_split = df[df['image'].isin(images)]
+        
         data = []
-        for image_name, captions in captions_dict.items():
-            for caption in captions:
-                data.append({
-                    'image': image_name,
-                    'caption': caption
-                })
+        for _, row in df_split.iterrows():
+            data.append({
+                'image': row['image'],
+                'caption': row['caption']
+            })
         
-        print(f"加载了 {len(data)} 个图像-文本对 (来自 {len(captions_dict)} 张图像)")
+        print(f"[{self.split}] 加载了 {len(data)} 个图像-文本对 (来自 {len(images)} 张图像)")
         return data
     
     def __len__(self):
@@ -82,6 +82,13 @@ class Flickr8kDataset(Dataset):
         # 1. 处理图像
         try:
             image = Image.open(image_path).convert("RGB")
+            
+            # 应用数据增强 (仅训练集)
+            if self.transform:
+                image = self.transform(image)
+            
+            # 如果已经手动裁剪/缩放了，我们依然可以让 processor 处理 normalization
+            # processor 通常会检查尺寸，如果是 224x224 就会跳过 resize/crop 或者做无损操作
             pixel_values = self.processor(images=image, return_tensors="pt").pixel_values.squeeze(0)
         except Exception as e:
             print(f"错误：无法加载图像 {image_path}: {e}")
@@ -112,7 +119,7 @@ class Flickr8kDataset(Dataset):
 
 
 def create_dataloaders(config):
-    """创建训练、验证和测试数据加载器"""
+    """创建训练、验证数据加载器"""
     from torch.utils.data import DataLoader
     
     # 初始化预处理器
@@ -127,28 +134,21 @@ def create_dataloaders(config):
     train_dataset = Flickr8kDataset(
         image_dir=config.IMAGE_DIR,
         captions_file=config.CAPTIONS_FILE,
-        image_list_file=config.TRAIN_IMAGES_FILE,
+        split_ratio=config.TRAIN_SPLIT,
         processor=processor,
         tokenizer=tokenizer,
-        max_length=config.MAX_LENGTH
+        max_length=config.MAX_LENGTH,
+        split='train'
     )
     
     val_dataset = Flickr8kDataset(
         image_dir=config.IMAGE_DIR,
         captions_file=config.CAPTIONS_FILE,
-        image_list_file=config.DEV_IMAGES_FILE,
+        split_ratio=config.TRAIN_SPLIT,
         processor=processor,
         tokenizer=tokenizer,
-        max_length=config.MAX_LENGTH
-    )
-    
-    test_dataset = Flickr8kDataset(
-        image_dir=config.IMAGE_DIR,
-        captions_file=config.CAPTIONS_FILE,
-        image_list_file=config.TEST_IMAGES_FILE,
-        processor=processor,
-        tokenizer=tokenizer,
-        max_length=config.MAX_LENGTH
+        max_length=config.MAX_LENGTH,
+        split='val'
     )
     
     # 创建 DataLoader
@@ -168,13 +168,5 @@ def create_dataloaders(config):
         pin_memory=True
     )
     
-    test_loader = DataLoader(
-        test_dataset,
-        batch_size=config.BATCH_SIZE,
-        shuffle=False,
-        num_workers=config.NUM_WORKERS,
-        pin_memory=True
-    )
-    
-    return train_loader, val_loader, test_loader, tokenizer
+    return train_loader, val_loader, None, tokenizer
 

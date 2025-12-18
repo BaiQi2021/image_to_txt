@@ -155,10 +155,9 @@ def main():
     
     # 2. 创建数据加载器
     print("\n加载数据集...")
-    train_loader, val_loader, test_loader, tokenizer = create_dataloaders(config)
+    train_loader, val_loader, _, tokenizer = create_dataloaders(config)
     print(f"训练集: {len(train_loader.dataset)} 样本")
     print(f"验证集: {len(val_loader.dataset)} 样本")
-    print(f"测试集: {len(test_loader.dataset)} 样本")
     
     # 3. 创建模型
     print("\n创建模型...")
@@ -176,11 +175,23 @@ def main():
     print(f"可训练参数量: {trainable_params:,}")
     
     # 4. 创建优化器
-    optimizer = torch.optim.AdamW(
-        filter(lambda p: p.requires_grad, model.parameters()),
-        lr=config.LEARNING_RATE,
-        weight_decay=0.01
-    )
+    # 检查是否需要先冻结 GPT-2 进行预热
+    if config.FREEZE_GPT_EPOCHS > 0:
+        print(f"预热阶段: 前 {config.FREEZE_GPT_EPOCHS} 个 epoch 冻结 GPT-2，只训练 Projector")
+        for param in model.gpt.parameters():
+            param.requires_grad = False
+            
+        optimizer = torch.optim.AdamW(
+            filter(lambda p: p.requires_grad, model.parameters()),
+            lr=config.PROJECTOR_LEARNING_RATE,
+            weight_decay=0.01
+        )
+    else:
+        # 分组设置学习率
+        optimizer = torch.optim.AdamW([
+            {'params': model.gpt.parameters(), 'lr': config.LEARNING_RATE},
+            {'params': model.project.parameters(), 'lr': config.PROJECTOR_LEARNING_RATE}
+        ], weight_decay=0.01)
     
     # 5. 创建学习率调度器
     num_training_steps = len(train_loader) * config.NUM_EPOCHS
@@ -201,6 +212,29 @@ def main():
     global_step = 0
     
     for epoch in range(1, config.NUM_EPOCHS + 1):
+        # 检查是否需要解冻 GPT-2
+        if config.FREEZE_GPT_EPOCHS > 0 and epoch == config.FREEZE_GPT_EPOCHS + 1:
+            print(f"\n{'='*80}")
+            print(f"预热结束: 解冻 GPT-2，开始联合微调...")
+            print(f"{'='*80}\n")
+            
+            for param in model.gpt.parameters():
+                param.requires_grad = True
+                
+            # 重新创建优化器，包含所有参数
+            optimizer = torch.optim.AdamW([
+                {'params': model.gpt.parameters(), 'lr': config.LEARNING_RATE},
+                {'params': model.project.parameters(), 'lr': config.PROJECTOR_LEARNING_RATE}
+            ], weight_decay=0.01)
+            
+            # 重新创建调度器
+            remaining_steps = len(train_loader) * (config.NUM_EPOCHS - epoch + 1)
+            scheduler = get_linear_schedule_with_warmup(
+                optimizer,
+                num_warmup_steps=config.WARMUP_STEPS, # 重新 warm up 一下
+                num_training_steps=remaining_steps
+            )
+
         print(f"\nEpoch {epoch}/{config.NUM_EPOCHS}")
         print("-" * 80)
         
@@ -236,7 +270,7 @@ def main():
             # 为 ViT 创建新的优化器组
             optimizer = torch.optim.AdamW([
                 {'params': model.gpt.parameters(), 'lr': config.LEARNING_RATE},
-                {'params': model.project.parameters(), 'lr': config.LEARNING_RATE},
+                {'params': model.project.parameters(), 'lr': config.PROJECTOR_LEARNING_RATE},
                 {'params': model.vit.parameters(), 'lr': config.VIT_LEARNING_RATE}
             ], weight_decay=0.01)
             

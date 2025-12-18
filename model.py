@@ -37,12 +37,18 @@ class ViTGPT2Captioner(nn.Module):
         self.gpt_hidden_size = self.gpt.config.hidden_size
         
         # 3. 投影层：将 ViT 特征映射到 GPT-2 的语义空间
-        self.project = nn.Linear(self.vit_hidden_size, self.gpt_hidden_size)
-        print(f"投影层: {self.vit_hidden_size} -> {self.gpt_hidden_size}")
+        self.project = nn.Sequential(
+            nn.Linear(self.vit_hidden_size, self.gpt_hidden_size),
+            nn.Dropout(0.1)
+        )
+        print(f"投影层: {self.vit_hidden_size} -> {self.gpt_hidden_size} (with Dropout)")
         
         # 4. 初始化投影层
-        nn.init.xavier_uniform_(self.project.weight)
-        nn.init.zeros_(self.project.bias)
+        # 对于 Sequential，我们需要遍历子模块来初始化 Linear 层
+        for module in self.project:
+            if isinstance(module, nn.Linear):
+                nn.init.xavier_uniform_(module.weight)
+                nn.init.zeros_(module.bias)
         
     def unfreeze_vit(self):
         """解冻 ViT 参数，用于后期微调"""
@@ -114,13 +120,24 @@ class ViTGPT2Captioner(nn.Module):
         # (batch, 197 + text_seq_len)
         
         # --- Decoder Forward ---
+        # 手动计算 Loss 以支持 Label Smoothing
         outputs = self.gpt(
             inputs_embeds=inputs_embeds,
             attention_mask=full_attention_mask,
-            labels=labels
         )
         
-        return outputs.loss
+        logits = outputs.logits # (batch, seq_len, vocab_size)
+        
+        # Shift logits and labels for next token prediction
+        # logits 的第 i 个位置预测的是第 i+1 个位置的 token
+        shift_logits = logits[..., :-1, :].contiguous()
+        shift_labels = labels[..., 1:].contiguous()
+        
+        # 使用 Label Smoothing 防止过拟合
+        loss_fct = nn.CrossEntropyLoss(label_smoothing=0.1, ignore_index=-100)
+        loss = loss_fct(shift_logits.view(-1, shift_logits.size(-1)), shift_labels.view(-1))
+        
+        return loss
     
     @torch.no_grad()
     def generate(self, pixel_values, tokenizer, max_length=20, 
